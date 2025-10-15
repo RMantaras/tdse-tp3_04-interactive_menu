@@ -1,0 +1,114 @@
+Favor de analizar y explicar (en español), el funcionamiento del código fuente contenido en los archivos adjuntos: 
+main.c, stm32f1xx_it.c, app.c, task_sensor.c, task_menu_interface.c, task_menu.c, task_menu_attribute.h y 
+display.c. Favor de indicar la evolución de las variables g_app_runtime_us, task_dta_list[index].WCET y 
+g_task_test_tick_cnt (indicar unidad de medida) al ejecutar dicho código fuente desde su inicio (app_init() de 
+app.c) y en sucesivas ejecuciones del loop principal de la aplicación ((app_update() de app.c). 
+
+
+RESPUESTA:
+Arquitectura General del Sistema
+
+El proyecto es una aplicación embebida para un microcontrolador STM32. Implementa un sistema de control simple con una interfaz de usuario basada en un menú interactivo. La arquitectura se basa en un planificador cooperativo no apropiativo (non-preemptive), gestionado principalmente en app.c.
+
+Este planificador ejecuta una lista de tareas en un bucle infinito. El ritmo de ejecución está controlado por la interrupción del sistema SysTick, que actúa como el "corazón" del sistema, generando un "tick" a intervalos regulares (típicamente cada 1 milisegundo).
+
+Las dos tareas principales son:
+
+task_sensor: Encargada de leer el estado de los botones, aplicar un antirrebote (debounce) por software y generar eventos de pulsación.
+
+task_menu: Gestiona la lógica del menú que se muestra en una pantalla LCD, reaccionando a los eventos generados por task_sensor.
+
+Análisis de los Archivos Fuente
+Aquí se describe la función de cada archivo en el proyecto:
+
+main.c: Es el punto de entrada de la aplicación.
+
+Inicializa el hardware del microcontrolador (reloj del sistema, pines GPIO, etc.) a través de las funciones de la capa de abstracción de hardware (HAL) de ST.
+
+Llama a app_init() una sola vez para configurar la aplicación y las tareas.
+
+Entra en un bucle infinito while(1) donde llama repetidamente a app_update(), que es el corazón del planificador de tareas.
+
+stm32f1xx_it.c: Contiene las rutinas de servicio de interrupción (ISR).
+
+La función más importante aquí es SysTick_Handler(). Se ejecuta automáticamente por el hardware a una frecuencia fija.
+
+Dentro de esta función se llama a una función de callback (HAL_SYSTICK_Callback en app.c) que incrementa un contador de "ticks" global. Este contador es el que le indica al bucle principal en app.c que es hora de ejecutar las tareas.
+
+app.c: Implementa el planificador de tareas y el bucle principal de la aplicación.
+
+app_init(): Inicializa cada una de las tareas (task_sensor_init, task_menu_init), el contador de ticks g_app_tick_cnt y las estructuras de datos para medir el tiempo de ejecución de las tareas.
+
+app_update(): Se ejecuta continuamente desde main.c. Espera a que la interrupción del SysTick incremente la variable g_app_tick_cnt. Cuando esto sucede, ejecuta secuencialmente la función update de cada tarea registrada (task_sensor_update, task_menu_update). Además, mide el tiempo que tarda en ejecutarse cada tarea.
+
+task_sensor.c: Gestiona la entrada de tres botones (Enter, Next, Esc).
+
+Implementa una máquina de estados para cada botón que sirve como filtro antirrebote (debounce). Esto evita que una única pulsación física se interprete como múltiples pulsaciones.
+
+Cuando se detecta una pulsación válida y estable, esta tarea no actúa directamente, sino que coloca un evento en una cola de eventos (usando put_event_task_menu()) para que la tarea del menú lo procese.
+
+task_menu.c: Implementa la lógica de la interfaz de usuario.
+
+Es una máquina de estados que define la navegación a través del menú (estado inicial, selección de motor, selección de opción, etc.).
+
+En su función update, primero revisa si hay nuevos eventos en la cola (dejados por task_sensor).
+
+Dependiendo del estado actual y del evento recibido, cambia de estado y actualiza lo que se muestra en la pantalla LCD llamando a las funciones de display.c.
+
+task_menu_interface.c: Proporciona el mecanismo de comunicación entre task_sensor y task_menu. Implementa una cola de eventos (una estructura de datos tipo FIFO) para desacoplar ambas tareas. task_sensor es el productor de eventos y task_menu es el consumidor.
+
+task_menu_attribute.h: Archivo de cabecera que define las estructuras de datos, enumeraciones (para los estados y eventos) y constantes utilizadas por la tarea del menú.
+
+display.c: Contiene las funciones de bajo nivel para controlar una pantalla de caracteres LCD. Se encarga de enviar los comandos y datos necesarios al controlador de la pantalla para inicializarla, borrarla y escribir texto en ella.
+
+Evolución de las Variables
+A continuación se detalla cómo y cuándo cambian de valor las variables que indicaste, desde el inicio del programa.
+
+1. g_app_runtime_us (unidad: microsegundos)
+Esta variable mide el tiempo de ejecución total de todas las tareas dentro de un único tick del sistema.
+
+Inicio (app_init): No se inicializa explícitamente aquí, pero su primer uso es en app_update.
+
+Ejecución (app_update):
+
+Al comienzo de cada ciclo del planificador (justo después de que se detecta un nuevo tick del SysTick), esta variable se resetea a 0.
+
+A continuación, el planificador ejecuta task_sensor_update() y mide su tiempo de ejecución. Este tiempo se suma a g_app_runtime_us.
+
+Luego, ejecuta task_menu_update() y mide su tiempo. Este nuevo tiempo se vuelve a sumar a g_app_runtime_us.
+
+Al final del ciclo, g_app_runtime_us contiene la suma de los tiempos de ejecución de todas las tareas.
+
+En resumen: Su valor fluctúa en cada tick del sistema. Comienza en 0, aumenta después de cada tarea y al siguiente tick vuelve a 0 para empezar a medir de nuevo. Sirve para saber cuánto tiempo de CPU está consumiendo la aplicación en cada ciclo.
+
+2. task_dta_list[index].WCET (unidad: microsegundos)
+Esta variable almacena el "Worst-Case Execution Time" o Peor Tiempo de Ejecución para una tarea específica. Es un array, por lo que hay un valor WCET para cada tarea.
+
+Inicio (app_init): Durante la inicialización, el campo WCET para cada tarea en task_dta_list se inicializa a 0.
+
+Ejecución (app_update):
+
+Después de que una tarea (por ejemplo, task_sensor_update) termina de ejecutarse, el sistema mide cuánto tiempo tardó (cycle_counter_time_us).
+
+Este tiempo medido se compara con el valor guardado en task_dta_list[index].WCET.
+
+Si el tiempo de ejecución actual es mayor que el WCET almacenado, el WCET se actualiza con este nuevo valor más alto. Si es menor o igual, no cambia.
+
+En resumen: Esta variable solo puede aumentar o mantener su valor. Nunca disminuye. Su propósito es registrar el tiempo máximo que ha tardado una tarea en ejecutarse desde que se encendió el dispositivo, lo cual es muy útil para análisis de sistemas de tiempo real.
+
+3. g_task_test_tick_cnt
+La variable con el nombre exacto g_task_test_tick_cnt no existe en los archivos de código fuente proporcionados. Es posible que sea un error tipográfico. Sin embargo, existen variables muy similares en el código con una función de contador:
+
+g_task_sensor_tick_cnt (en task_sensor.c)
+
+g_task_menu_tick_cnt (en task_menu.c)
+
+Ambas funcionan de la misma manera:
+
+Unidad: Cuentas (counts) o ticks de tarea. No es una unidad de tiempo, sino un contador de ejecuciones.
+
+Inicio: Se inicializan a 0 en sus respectivas funciones _init() (task_sensor_init y task_menu_init).
+
+Ejecución: Se incrementan en 1 (++) cada vez que se llama a su correspondiente función _update() (task_sensor_update y task_menu_update).
+
+En resumen: Estas variables son contadores simples que registran cuántas veces se ha ejecutado cada tarea desde el inicio del programa. Su valor crece de forma monótona en cada tick del planificador.

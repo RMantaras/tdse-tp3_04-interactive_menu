@@ -1,0 +1,65 @@
+Favor de analizar y explicar (en español), el funcionamiento del código fuente contenido en los archivos adjuntos: 
+app.c, task_sensor.c, task_menu.c, logger.c y logger.h. Favor de indicar el impacto de usar LOGGER_INFO() en la 
+evolución de las variables g_app_runtime_us, task_dta_list[index].WCET y g_task_test_tick_cnt (indicar unidad de 
+medida) al ejecutar dicho código fuente desde su inicio (app_init() de app.c) y en sucesivas ejecuciones del loop 
+principal de la aplicación ((app_update() de app.c). 
+
+RESPUESTA:
+
+Análisis del Funcionamiento del Código Fuente
+La arquitectura base sigue siendo la misma que en la consulta anterior: un planificador cooperativo en app.c que ejecuta secuencialmente las tareas task_sensor y task_menu. La novedad es la introducción de un módulo de logging (logger.c y logger.h).
+
+logger.h y logger.c: Estos archivos introducen una funcionalidad para enviar mensajes de texto (logs) desde el microcontrolador a un ordenador para depuración.
+
+LOGGER_INFO(...): Es una macro, una especie de "atajo" de código. Cuando se utiliza, por ejemplo LOGGER_INFO("Motor encendido"), se expande en varias operaciones:
+
+Deshabilita las interrupciones globales (__asm("CPSID i")). Esto es crucial, ya que detiene temporalmente todo lo demás, incluyendo el SysTick que controla el planificador.
+
+Utiliza snprintf para formatear el mensaje de texto que se quiere enviar.
+
+Llama a logger_log_print_(), que a su vez usa printf y fflush. Estas funciones envían los datos a través de una interfaz de depuración (probablemente SWO/ITM o un UART).
+
+Vuelve a habilitar las interrupciones (__asm("CPSIE i")).
+
+En resumen: El logger es una herramienta para que los desarrolladores vean mensajes en tiempo real y entiendan qué está haciendo el programa. Sin embargo, no es "gratis", ya que consume tiempo de procesador.
+
+app.c, task_sensor.c, task_menu.c: El funcionamiento de estos archivos no cambia en su lógica principal. El planificador sigue ejecutando las tareas, el sensor sigue detectando botones y el menú sigue gestionando la interfaz. La única diferencia es que ahora, dentro de las funciones de estas tareas, se pueden insertar llamadas a LOGGER_INFO() para registrar eventos importantes (ej: "Botón Enter presionado", "Cambiando al estado de menú X").
+
+Impacto de usar LOGGER_INFO() en las Variables de Rendimiento
+El uso de LOGGER_INFO() tiene un impacto directo y significativo en el rendimiento del sistema, lo cual se refleja en las variables de monitoreo.
+
+1. g_app_runtime_us (unidad: microsegundos)
+Esta variable mide el tiempo de ejecución total de las tareas en un ciclo.
+
+Impacto: AUMENTO SIGNIFICATIVO 📈
+
+Explicación: Las operaciones que realiza LOGGER_INFO() son muy lentas en comparación con las operaciones normales de un microcontrolador. Formatear texto (snprintf) y, sobre todo, enviar datos por un puerto serie o de depuración (printf), puede tardar cientos de microsegundos o incluso milisegundos.
+
+Evolución: En un ciclo normal sin logging, g_app_runtime_us podría tener un valor bajo (ej: 50 µs). En el momento en que una de las tareas llama a LOGGER_INFO(), el tiempo de ejecución de esa tarea se disparará, y por lo tanto, g_app_runtime_us aumentará drásticamente durante ese ciclo específico.
+
+2. task_dta_list[index].WCET (unidad: microsegundos)
+Esta variable almacena el peor (más alto) tiempo de ejecución registrado para cada tarea individual.
+
+Impacto: AUMENTO 📈
+
+Explicación: El WCET se actualiza solo si el tiempo de ejecución actual de una tarea es mayor que el máximo registrado hasta ese momento. Dado que LOGGER_INFO() añade una cantidad considerable de tiempo de ejecución, la primera vez que una tarea lo llame, es casi seguro que su tiempo de ejecución superará cualquier medición anterior.
+
+Evolución: El WCET de una tarea que no usa el logger se mantendrá bajo. Para una tarea que sí lo usa, su WCET se actualizará y se fijará en un valor mucho más alto la primera vez que se ejecute la ruta de código que contiene la llamada a LOGGER_INFO(). A partir de ese momento, permanecerá en ese valor alto.
+
+3. g_task_test_tick_cnt (y similares como g_task_sensor_tick_cnt)
+Esta variable es un simple contador que registra cuántas veces se ha ejecutado una tarea.
+
+Impacto: NINGUNO ➖
+
+Explicación: Este contador se incrementa en 1 cada vez que la función update de la tarea es llamada por el planificador. La llamada a LOGGER_INFO() ocurre dentro de la función update, por lo que no afecta al número de veces que se ejecuta la tarea, solo a la duración de esa ejecución.
+
+Evolución: La variable seguirá incrementándose de forma constante en cada ciclo del planificador, exactamente igual que si no se estuviera utilizando el logger.
+
+Conclusión Clave
+El logging es una herramienta de depuración indispensable, pero introduce una latencia muy alta en el sistema. Es importante tener en cuenta que:
+
+Deshabilita las interrupciones: Mientras se envía un log, el sistema no puede responder a eventos externos y el planificador se detiene. Esto puede ser problemático en sistemas de control estricto.
+
+Altera las métricas de tiempo real: Como hemos visto, el WCET y el g_app_runtime_us se ven fuertemente afectados, lo que puede llevar a conclusiones erróneas sobre el rendimiento del sistema si no se tiene en cuenta.
+
+Por estas razones, el logging intensivo se suele deshabilitar en las versiones finales (de producción) del software embebido.

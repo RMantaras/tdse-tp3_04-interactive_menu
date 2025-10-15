@@ -1,0 +1,45 @@
+Favor de analizar y explicar (en español), el funcionamiento del código fuente contenido en los archivos adjuntos: 
+board.h, dwt.h y systick.c. 
+
+RESPUESTA:
+(board.h) - Capa de Abstracción de Hardware
+Este archivo es una capa de abstracción de hardware (Hardware Abstraction Layer - HAL). Su propósito es hacer que el código de la aplicación (task_sensor.c, display.c, etc.) sea independiente de la placa específica que se esté utilizando.
+
+Funcionamiento:
+Selección de Placa: Mediante la directiva #define BOARD NUCLEO_F103RB, se le indica al compilador qué placa específica se está usando.
+
+Definiciones Condicionales: El archivo contiene bloques de código #if (BOARD == ...) para diferentes modelos de placas (como NUCLEO_F103RB, NUCLEO_F413ZH, etc.).
+
+Mapeo de Pines: Dentro de cada bloque, se definen "alias" o macros para los pines y puertos del hardware. Por ejemplo, en lugar de escribir HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, ...) en todo el código, se puede usar LED_A_PORT y LED_A_PIN.
+
+Portabilidad: Si en el futuro se quiere ejecutar el mismo código en una placa diferente (por ejemplo, una NUCLEO_F429ZI), solo es necesario cambiar la línea #define BOARD al inicio del archivo. No hay que modificar el resto de la aplicación, ya que esta utiliza los alias genéricos como BTN_ENTER_PIN o LED_A_PIN.
+
+En resumen, board.h actúa como un "traductor" 📝 que permite que el código principal hable un lenguaje genérico, y este archivo se encarga de traducirlo a los pines y puertos físicos correctos para una placa de desarrollo específica.
+
+dwt.h (DWT Cycle Counter) - Medidor de Tiempo de Alta Precisión
+Este archivo de cabecera implementa un conjunto de funciones para medir el tiempo de ejecución del código con una precisión a nivel de ciclos de reloj del CPU. Utiliza un periférico del núcleo del procesador ARM Cortex-M llamado DWT (Data Watchpoint and Trace).
+
+Funcionamiento:
+DWT->CYCCNT: Este es un registro especial del procesador que se incrementa automáticamente en cada ciclo de reloj del CPU. Es como un cronómetro ⏱️ de muy alta velocidad.
+
+cycle_counter_init(): Esta función habilita el contador de ciclos. Es necesario llamarla una vez al inicio para que el registro CYCCNT empiece a contar.
+
+cycle_counter_reset(): Pone el contador CYCCNT a cero. Se usa justo antes de empezar a medir un bloque de código.
+
+cycle_counter_get_time_us(): Esta es la función clave. Lee el valor actual del registro CYCCNT y lo convierte a microsegundos (µs). La conversión se hace dividiendo el número de ciclos de reloj por la frecuencia del sistema en MHz (SystemCoreClock / 1000000).
+
+En resumen, dwt.h proporciona las herramientas para medir de forma extremadamente precisa cuánto tiempo tarda en ejecutarse una porción de código. En tu proyecto, app.c utiliza estas funciones para calcular el WCET (Peor Tiempo de Ejecución) de cada tarea.
+
+systick.c (SysTick Delay) - Generador de Retardos Bloqueantes
+Este archivo implementa la función systick_delay_us(), que sirve para crear retardos (delays) precisos y bloqueantes.
+
+Funcionamiento:
+Uso del Timer SysTick: Aprovecha el timer SysTick, que es el mismo que genera la interrupción para el planificador de tareas. Este timer tiene un registro (SysTick->VAL) que cuenta hacia abajo continuamente.
+
+Espera Activa (Busy-Waiting): A diferencia de la interrupción del SysTick que deja que el programa siga funcionando, esta función entra en un bucle while(1) y no sale de él hasta que haya transcurrido el tiempo especificado. Durante este tiempo, el procesador está 100% ocupado simplemente comprobando el valor del contador. A esto se le llama espera activa o retardo bloqueante, porque bloquea la ejecución de cualquier otra tarea.
+
+Cálculo del Tiempo: La función lee el valor inicial del contador, calcula cuántos "ticks" necesita esperar, y se queda en el bucle hasta que la diferencia entre el valor inicial y el actual alcanza el objetivo.
+
+Manejo del Desbordamiento (Wrap-Around): El código contempla correctamente el caso en que el contador llega a cero y se recarga, asegurando que el cálculo del tiempo transcurrido sea siempre correcto.
+
+En resumen, systick.c ofrece una forma de hacer una pausa en el programa durante una cantidad exacta de microsegundos. Es muy útil para protocolos de comunicación con periféricos que requieren tiempos de espera muy específicos (como el controlador de la pantalla LCD en display.c), pero debe usarse con cuidado porque "congela" el resto de la aplicación mientras está activo.
